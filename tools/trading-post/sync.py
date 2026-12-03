@@ -342,8 +342,10 @@ def item_facets(item, category, stats, recipes, used_by):
 
 
 def order_levels(entries, reverse=False):
-    ordered = sorted(entries, key=lambda entry: entry["unit_price"], reverse=reverse)
-    return [[entry["unit_price"], entry["quantity"], entry["listings"]] for entry in ordered]
+    # The API already groups by unit price. Keep the last aggregate if a price repeats.
+    by_price = {entry["unit_price"]: entry for entry in entries}
+    return [[price, by_price[price]["quantity"], by_price[price]["listings"]]
+            for price in sorted(by_price, reverse=reverse)]
 
 
 def catalog_rarities(rows):
