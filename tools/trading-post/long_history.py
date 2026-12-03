@@ -48,10 +48,24 @@ def extend_history(db, start, stop):
             db.execute("INSERT INTO guide_days VALUES (?)",(ordinal,))
 
 
+def merge_observations(points, saved, today, quote):
+    del points[bisect_left(points,[today]):]
+    # A new app release can lack hosted observations. Keep its other archive values.
+    for day, value in saved:
+        pos = bisect_left(points,[day])
+        record = [day,*json.loads(value)]
+        if pos < len(points) and points[pos][0] == day:
+            points[pos] = record
+        else:
+            points.insert(pos,record)
+    if quote is not None:
+        points.append([today,*quote])
+
+
 def write_archive(ids, today, quotes, output, offline):
     from cloud_refresh import published_bucket, published_summary
     seed = published_summary()
-    baseline = guide_start = date.fromisoformat(seed["at"][:10])
+    baseline = date.fromisoformat(seed["at"][:10])
     if today < baseline:
         raise ValueError("The new prices predate the published seed")
     stop = today+timedelta(days=1)
@@ -66,7 +80,7 @@ def write_archive(ids, today, quotes, output, offline):
         members[key % BUCKETS].append(key)
     total = 0
     with closing(sqlite3.connect(CACHE / "updates.sqlite3")) as db:
-        extend_history(db,max(start,guide_start),today)
+        extend_history(db,start,today)
         for bucket, keys in enumerate(members):
             previous = published_bucket(bucket)
             packs = [bytearray() for _ in years]
@@ -74,13 +88,9 @@ def write_archive(ids, today, quotes, output, offline):
             recent = {shard:{} for shard in range(bucket,SHARDS,BUCKETS)}
             for key in keys:
                 points = previous(key)
-                del points[bisect_left(points,[day_number(baseline)]):]
-                if guide_start < today:
-                    points.extend([d,*json.loads(value)] for d,value in db.execute(
-                        "SELECT day,value FROM guide_observations WHERE item=? AND day>=? AND day<? ORDER BY day",
-                        (key,max(first,day_number(guide_start)),last-1)))
-                if key in quotes and today>=guide_start:
-                    points.append([last-1,*quotes[key]])
+                saved = db.execute("SELECT day,value FROM guide_observations WHERE item=? AND day>=? AND day<? ORDER BY day",
+                                   (key,first,last-1))
+                merge_observations(points,saved,last-1,quotes.get(key))
                 days = points[bisect_left(points,[last-30]):]
                 if days:
                     recent[key%SHARDS][key] = [[p[0]-(last-30),*p[1:]] for p in days]
