@@ -1,37 +1,68 @@
 name: Publish Trading Post
 on:
+  schedule:
+    - cron: '17 23 * * *'
   workflow_dispatch:
     inputs:
       tag:
-        description: Market release tag
-        required: true
+        description: Optional app release tag (default is the latest release)
+        required: false
       sha256:
-        description: SHA-256 of the public site bundle
-        required: true
+        description: Optional expected SHA-256 of that public bundle
+        required: false
+
 permissions:
   contents: read
 concurrency:
   group: publish-trading-post
   cancel-in-progress: false
+
 jobs:
   bundle:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
-      - name: Verify and unpack the public site
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Restore the verified public app and its price history
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          SHA256: ${{ inputs.sha256 }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          EXPECTED: ${{ inputs.sha256 }}
         run: |
-          [[ "$TAG" =~ ^market-[a-f0-9]{12}$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'pages-*.tar.gz' --output bundle.tar.gz
-          echo "$SHA256  bundle.tar.gz" | sha256sum --check --strict
-          mkdir site
-          tar -xzf bundle.tar.gz -C site
-          test -s site/index.html && test -s site/en/index.html
+          set -euo pipefail
+          tag="${REQUESTED_TAG:-$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)}"
+          [[ "$tag" =~ ^market-[a-f0-9]{12}$ ]]
+          asset="pages-${tag#market-}.tar.gz"
+          digest=$(gh release view "$tag" --json assets --jq ".assets[]|select(.name==\"$asset\")|.digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ -z "$EXPECTED" || "${digest#sha256:}" = "$EXPECTED" ]]
+          gh release download "$tag" --pattern "$asset" --output "$RUNNER_TEMP/market.tar.gz"
+          echo "${digest#sha256:}  $RUNNER_TEMP/market.tar.gz" | sha256sum --check --strict
+          mkdir public
+          tar -xzf "$RUNNER_TEMP/market.tar.gz" -C public
+          python tools/trading-post/cloud_refresh.py prepare
+      - name: Collect current ArenaNet prices and order books
+        run: python -u tools/trading-post/sync.py --long-history
+      - name: Validate all items and generate the Korean and English snapshot
+        run: python tools/trading-post/cloud_refresh.py publish
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: public
+          retention-days: 1
+      - name: Save validated UTC observations for future charts
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- observations/
+          if ! git diff --cached --quiet; then
+            git commit -m "Record Trading Post prices for $(date -u +%F)"
+            git push origin HEAD:main
+          fi
   publish:
     needs: bundle
     runs-on: ubuntu-latest
