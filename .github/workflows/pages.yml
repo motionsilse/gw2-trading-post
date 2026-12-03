@@ -1,0 +1,46 @@
+name: Publish Trading Post
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Market release tag
+        required: true
+      sha256:
+        description: SHA-256 of the public site bundle
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: publish-trading-post
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and unpack the public site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$TAG" =~ ^market-[a-f0-9]{12}$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'pages-*.tar.gz' --output bundle.tar.gz
+          echo "$SHA256  bundle.tar.gz" | sha256sum --check --strict
+          mkdir site
+          tar -xzf bundle.tar.gz -C site
+          test -s site/index.html && test -s site/en/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  publish:
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4
