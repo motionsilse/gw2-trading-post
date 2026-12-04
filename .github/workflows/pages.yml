@@ -4,6 +4,10 @@ on:
     - cron: '17 23 * * *'
   workflow_dispatch:
     inputs:
+      if_due:
+        description: Only publish if the daily collection is still due
+        type: boolean
+        default: false
       tag:
         description: Optional app release tag (default is the latest release)
         required: false
@@ -18,8 +22,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  bundle:
+  due:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'schedule' || inputs.if_due
+        with:
+          persist-credentials: false
+      - id: check
+        if: github.event_name == 'schedule' || inputs.if_due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/trading-post/daily_clock.py --before-publish
+  bundle:
+    needs: due
+    if: needs.due.outputs.publish != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

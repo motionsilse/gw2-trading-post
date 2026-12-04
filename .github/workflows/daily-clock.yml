@@ -1,0 +1,47 @@
+name: Recover delayed daily market collections
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 23 * * *'
+permissions: {}
+concurrency:
+  group: daily-market-clock-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      wait: ${{ steps.check.outputs.wait }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/trading-post -p test_daily_clock.py
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/trading-post/daily_clock.py
+  next:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    needs: check
+    environment: daily-market-wait-${{ needs.check.outputs.wait || '15' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Start one check after the configured wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT: ${{ needs.check.outputs.wait || '15' }}
+        run: |
+          set -euo pipefail
+          case "$WAIT" in 15|60|1380) ;; *) exit 1 ;; esac
+          rule=$(gh api "repos/$GITHUB_REPOSITORY/environments/daily-market-wait-$WAIT" --jq '.protection_rules[] | select(.type == "wait_timer") | .wait_timer')
+          [[ "$rule" == "$WAIT" ]]
+          gh workflow run daily-clock.yml --repo "$GITHUB_REPOSITORY" --ref main
